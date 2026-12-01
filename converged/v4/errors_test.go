@@ -267,6 +267,26 @@ func TestCategorise_BodyMessage_AttachedOnSpecificCode(t *testing.T) {
 	var apiErr *converged.APIError
 	require.True(t, errors.As(err, &apiErr))
 	assert.Equal(t, "VM 00000000 not found", apiErr.Message)
+	assert.Equal(t, 404, apiErr.StatusCode)
+	require.Len(t, apiErr.Messages, 1)
+	assert.Equal(t, "PLAT-10003", apiErr.Messages[0].Code)
+	assert.Equal(t, "RESOURCE_NOT_FOUND", apiErr.Messages[0].ErrorGroup)
+	assert.Equal(t, "VM 00000000 not found", apiErr.Messages[0].Message)
+}
+
+func TestCategorise_5xx_KeepsBodyMessages(t *testing.T) {
+	cause := fmt.Errorf("sdk error")
+	body := makeV4Body("INTERNAL_ERROR", "VMM-10000", "Failed to perform the operation due to an internal error.")
+
+	err := Categorise(cause, "500 Internal Server Error", body)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, converged.ErrInternal))
+
+	var apiErr *converged.APIError
+	require.True(t, errors.As(err, &apiErr))
+	assert.Equal(t, 500, apiErr.StatusCode)
+	require.Len(t, apiErr.Messages, 1)
+	assert.Equal(t, "VMM-10000", apiErr.Messages[0].Code)
 }
 
 func TestCategorise_InvalidJSON(t *testing.T) {

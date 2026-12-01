@@ -82,6 +82,8 @@ func parseStatusCode(status string) int {
 //  2. Body fallback: for any other status, the body's errorGroup can classify
 //     (e.g. a 400 with errorGroup RATE_LIMIT_EXCEEDED → ErrRateLimit).
 //  3. If nothing matches, Kind is nil (unclassified) — Cause is still preserved.
+//
+// Messages is filled from every AppMessage in the body for every status.
 func Categorise(err error, status string, body []byte) error {
 	if err == nil {
 		return nil
@@ -91,60 +93,81 @@ func Categorise(err error, status string, body []byte) error {
 
 	var bodyKind error
 	var bodyMsg string
+	var messages []converged.PrismMessage
 	if len(body) > 0 {
-		bodyMsg, bodyKind = kindFromBody(body)
+		bodyMsg, messages, bodyKind = kindFromBody(body)
+	}
+
+	apiErr := func(kind error) *converged.APIError {
+		return &converged.APIError{
+			Kind:       kind,
+			Cause:      err,
+			Message:    bodyMsg,
+			StatusCode: code,
+			Messages:   messages,
+		}
 	}
 
 	switch {
 	case code == 401:
 		// 401 often has no JSON body (basic-auth challenge / plain text).
 		// Classify from status alone; only use the body message when present.
-		return &converged.APIError{Kind: converged.ErrUnauthenticated, Cause: err, Message: bodyMsg}
+		return apiErr(converged.ErrUnauthenticated)
 	case code == 403:
 		// Same empty-body caveat as 401; status is authoritative.
-		return &converged.APIError{Kind: converged.ErrUnauthorized, Cause: err, Message: bodyMsg}
+		return apiErr(converged.ErrUnauthorized)
 	case code == 404:
-		return &converged.APIError{Kind: converged.ErrNotFound, Cause: err, Message: bodyMsg}
+		return apiErr(converged.ErrNotFound)
 	case code == 429:
-		return &converged.APIError{Kind: converged.ErrRateLimit, Cause: err, Message: bodyMsg}
+		return apiErr(converged.ErrRateLimit)
 	case code >= 500 && code <= 599:
-		return &converged.APIError{Kind: converged.ErrInternal, Cause: err, Message: bodyMsg}
+		return apiErr(converged.ErrInternal)
 	}
 
 	// Body-based fallback for any other status (including other 4xx)
 	if bodyKind != nil {
-		return &converged.APIError{Kind: bodyKind, Cause: err, Message: bodyMsg}
+		return apiErr(bodyKind)
 	}
 
 	// Unclassified — Cause is still preserved for debugging
-	return &converged.APIError{Kind: nil, Cause: err}
+	return apiErr(nil)
 }
 
 // kindFromBody attempts to classify an error from the V4 API JSON body.
-// Returns ("", nil) if the body can't be parsed or doesn't contain a known errorGroup.
-func kindFromBody(body []byte) (string, error) {
+// Returns the first message string, a Kind from the first known errorGroup (if any),
+// and every AppMessage (including codes) from the error array.
+func kindFromBody(body []byte) (string, []converged.PrismMessage, error) {
 	var envelope v4BodyEnvelope
 	if json.Unmarshal(body, &envelope) != nil || len(envelope.Data) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 
 	var data v4ErrorData
 	if json.Unmarshal(envelope.Data, &data) != nil {
-		return "", nil
+		return "", nil, nil
 	}
 
 	if strings.Contains(data.Discriminator, "SchemaValidationError") {
-		return "", nil
+		return "", nil, nil
 	}
 
 	var messages []v4AppMessage
 	if json.Unmarshal(data.Error, &messages) != nil || len(messages) == 0 {
-		return "", nil
+		return "", nil, nil
+	}
+
+	out := make([]converged.PrismMessage, 0, len(messages))
+	for _, m := range messages {
+		out = append(out, converged.PrismMessage{
+			Code:       m.Code,
+			ErrorGroup: m.ErrorGroup,
+			Message:    m.Message,
+		})
 	}
 
 	first := messages[0]
 	kind := classifyErrorGroup(first.ErrorGroup)
-	return first.Message, kind
+	return first.Message, out, kind
 }
 
 // classifyErrorGroup looks up the errorGroup string in errorGroupToKind.

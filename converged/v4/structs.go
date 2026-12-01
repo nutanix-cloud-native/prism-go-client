@@ -240,22 +240,20 @@ func (o *Operation[T]) Wait(ctx context.Context) ([]*T, error) {
 			o.setTaskStatus(ConvertTaskStatus(*taskStatus))
 
 			if *taskStatus == prismModels.TASKSTATUS_FAILED {
-				errMessages := ""
-				if task.ErrorMessages != nil {
-					for _, msg := range task.ErrorMessages {
-						errMessages += fmt.Sprintf("%s; ", *msg.Message)
+				msgs := make([]converged.PrismMessage, 0, len(task.ErrorMessages))
+				for _, msg := range task.ErrorMessages {
+					if msg.Message == nil {
+						continue
 					}
-
-					for _, msg := range task.ErrorMessages {
-						o.appendTaskError(fmt.Errorf("task %s error: %s", o.taskUUID, *msg.Message))
+					pm := converged.PrismMessage{
+						Code:       ptr.Deref(msg.Code, ""),
+						ErrorGroup: ptr.Deref(msg.ErrorGroup, ""),
+						Message:    *msg.Message,
 					}
-
-					return nil, fmt.Errorf("task %s failed: %s", o.taskUUID, errMessages)
+					msgs = append(msgs, pm)
+					o.appendTaskError(fmt.Errorf("task %s error: %s", o.taskUUID, pm.Message))
 				}
-
-				if *taskStatus == prismModels.TASKSTATUS_CANCELED || *taskStatus == prismModels.TASKSTATUS_CANCELING {
-					return nil, fmt.Errorf("task %s was canceled", o.taskUUID)
-				}
+				return nil, &converged.TaskFailedError{TaskUUID: o.taskUUID, Messages: msgs}
 			}
 		}
 
