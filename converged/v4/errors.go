@@ -83,7 +83,7 @@ func parseStatusCode(status string) int {
 //     (e.g. a 400 with errorGroup RATE_LIMIT_EXCEEDED → ErrRateLimit).
 //  3. If nothing matches, Kind is nil (unclassified) — Cause is still preserved.
 //
-// Messages is filled from every AppMessage in the body for every status.
+// PrismMessage is filled from every AppMessage in the body for every status.
 func Categorise(err error, status string, body []byte) error {
 	if err == nil {
 		return nil
@@ -100,11 +100,11 @@ func Categorise(err error, status string, body []byte) error {
 
 	apiErr := func(kind error) *converged.APIError {
 		return &converged.APIError{
-			Kind:       kind,
-			Cause:      err,
-			Message:    bodyMsg,
-			StatusCode: code,
-			Messages:   messages,
+			Kind:         kind,
+			Cause:        err,
+			Message:      bodyMsg,
+			StatusCode:   code,
+			PrismMessage: messages,
 		}
 	}
 

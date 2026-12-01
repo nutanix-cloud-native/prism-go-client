@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/nutanix-cloud-native/prism-go-client/converged"
+	prismErrors "github.com/nutanix/ntnx-api-golang-clients/prism-go-client/v4/models/prism/v4/error"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 )
 
 // fakeOpenAPIError mirrors the SDK's GenericOpenAPIError struct.
@@ -268,10 +270,10 @@ func TestCategorise_BodyMessage_AttachedOnSpecificCode(t *testing.T) {
 	require.True(t, errors.As(err, &apiErr))
 	assert.Equal(t, "VM 00000000 not found", apiErr.Message)
 	assert.Equal(t, 404, apiErr.StatusCode)
-	require.Len(t, apiErr.Messages, 1)
-	assert.Equal(t, "PLAT-10003", apiErr.Messages[0].Code)
-	assert.Equal(t, "RESOURCE_NOT_FOUND", apiErr.Messages[0].ErrorGroup)
-	assert.Equal(t, "VM 00000000 not found", apiErr.Messages[0].Message)
+	require.Len(t, apiErr.PrismMessage, 1)
+	assert.Equal(t, "PLAT-10003", apiErr.PrismMessage[0].Code)
+	assert.Equal(t, "RESOURCE_NOT_FOUND", apiErr.PrismMessage[0].ErrorGroup)
+	assert.Equal(t, "VM 00000000 not found", apiErr.PrismMessage[0].Message)
 }
 
 func TestCategorise_5xx_KeepsBodyMessages(t *testing.T) {
@@ -285,8 +287,8 @@ func TestCategorise_5xx_KeepsBodyMessages(t *testing.T) {
 	var apiErr *converged.APIError
 	require.True(t, errors.As(err, &apiErr))
 	assert.Equal(t, 500, apiErr.StatusCode)
-	require.Len(t, apiErr.Messages, 1)
-	assert.Equal(t, "VMM-10000", apiErr.Messages[0].Code)
+	require.Len(t, apiErr.PrismMessage, 1)
+	assert.Equal(t, "VMM-10000", apiErr.PrismMessage[0].Code)
 }
 
 func TestCategorise_InvalidJSON(t *testing.T) {
@@ -649,4 +651,58 @@ func TestEndToEnd_WrappedError_ErrorsIs(t *testing.T) {
 
 	assert.True(t, errors.Is(wrapped, converged.ErrNotFound),
 		"errors.Is should work through fmt.Errorf wrapping")
+}
+
+func TestTaskFailedError_IsAsAndString(t *testing.T) {
+	taskErr := &converged.TaskFailedError{
+		TaskUUID: "11111111-1111-1111-1111-111111111111",
+		Messages: []converged.PrismMessage{{
+			Code:       "VMM-10000",
+			ErrorGroup: "INTERNAL_ERROR",
+			Message:    "Failed to perform the operation",
+		}},
+	}
+
+	assert.True(t, errors.Is(taskErr, converged.ErrTaskFailed))
+	var got *converged.TaskFailedError
+	require.True(t, errors.As(taskErr, &got))
+	assert.Equal(t, "task 11111111-1111-1111-1111-111111111111 failed: Failed to perform the operation; ", got.Error())
+	require.Len(t, got.Messages, 1)
+	assert.Equal(t, "VMM-10000", got.Messages[0].Code)
+	assert.Equal(t, "INTERNAL_ERROR", got.Messages[0].ErrorGroup)
+}
+
+func TestTaskFailedError_EmptyMessages(t *testing.T) {
+	taskErr := &converged.TaskFailedError{TaskUUID: "task-1"}
+	assert.Equal(t, "task task-1 failed: ", taskErr.Error())
+	assert.True(t, errors.Is(taskErr, converged.ErrTaskFailed))
+	assert.Empty(t, taskErr.Messages)
+}
+
+func TestPrismMessagesFromAppMessages(t *testing.T) {
+	assert.Nil(t, prismMessagesFromAppMessages(nil))
+	assert.Nil(t, prismMessagesFromAppMessages([]prismErrors.AppMessage{}))
+
+	msgs := prismMessagesFromAppMessages([]prismErrors.AppMessage{
+		{
+			Code:       ptr.To("VMM-10000"),
+			ErrorGroup: ptr.To("INTERNAL_ERROR"),
+			Message:    ptr.To("Failed to perform the operation"),
+		},
+		{
+			Code:       ptr.To("VMM-20001"),
+			ErrorGroup: ptr.To("TASK_FAILED"),
+		},
+	})
+	require.Len(t, msgs, 2)
+	assert.Equal(t, converged.PrismMessage{
+		Code:       "VMM-10000",
+		ErrorGroup: "INTERNAL_ERROR",
+		Message:    "Failed to perform the operation",
+	}, msgs[0])
+	assert.Equal(t, converged.PrismMessage{
+		Code:       "VMM-20001",
+		ErrorGroup: "TASK_FAILED",
+		Message:    "",
+	}, msgs[1])
 }

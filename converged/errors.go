@@ -24,13 +24,13 @@ type PrismMessage struct {
 // APIError wraps SDK errors with a classified Kind.
 // Kind is one of the sentinel errors above, or nil for unclassified errors.
 // Cause is the original error (e.g. GenericOpenAPIError from the SDK).
-// Messages carries every parsed AppMessage from the response body (codes included).
+// PrismMessage carries every parsed AppMessage from the response body (codes included).
 type APIError struct {
-	Kind       error
-	Cause      error
-	Message    string
-	StatusCode int
-	Messages   []PrismMessage
+	Kind         error
+	Cause        error
+	Message      string
+	StatusCode   int
+	PrismMessage []PrismMessage
 }
 
 func (e *APIError) Error() string {

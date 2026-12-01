@@ -17,6 +17,9 @@ import (
 
 	gpuModels "github.com/nutanix/ntnx-api-golang-clients/clustermgmt-go-client/v4/models/clustermgmt/v4/ahv/config"
 	clusterModels "github.com/nutanix/ntnx-api-golang-clients/clustermgmt-go-client/v4/models/clustermgmt/v4/config"
+	dpModels "github.com/nutanix/ntnx-api-golang-clients/datapolicies-go-client/v4/models/datapolicies/v4/config"
+	iamModels "github.com/nutanix/ntnx-api-golang-clients/iam-go-client/v4/models/iam/v4/authn"
+	iamAuthzModels "github.com/nutanix/ntnx-api-golang-clients/iam-go-client/v4/models/iam/v4/authz"
 	alertModels "github.com/nutanix/ntnx-api-golang-clients/monitoring-go-client/v4/models/monitoring/v4/serviceability"
 	multidomainModels "github.com/nutanix/ntnx-api-golang-clients/multidomain-go-client/v4/models/multidomain/v4/config"
 	subnetModels "github.com/nutanix/ntnx-api-golang-clients/networking-go-client/v4/models/networking/v4/config"
@@ -27,9 +30,6 @@ import (
 	vmmModels "github.com/nutanix/ntnx-api-golang-clients/vmm-go-client/v4/models/vmm/v4/ahv/config"
 	policyModels "github.com/nutanix/ntnx-api-golang-clients/vmm-go-client/v4/models/vmm/v4/ahv/policies"
 	contentModels "github.com/nutanix/ntnx-api-golang-clients/vmm-go-client/v4/models/vmm/v4/content"
-	dpModels "github.com/nutanix/ntnx-api-golang-clients/datapolicies-go-client/v4/models/datapolicies/v4/config"
-	iamModels "github.com/nutanix/ntnx-api-golang-clients/iam-go-client/v4/models/iam/v4/authn"
-	iamAuthzModels "github.com/nutanix/ntnx-api-golang-clients/iam-go-client/v4/models/iam/v4/authz"
 	volumeModels "github.com/nutanix/ntnx-api-golang-clients/volumes-go-client/v4/models/volumes/v4/config"
 )
 
@@ -240,17 +240,11 @@ func (o *Operation[T]) Wait(ctx context.Context) ([]*T, error) {
 			o.setTaskStatus(ConvertTaskStatus(*taskStatus))
 
 			if *taskStatus == prismModels.TASKSTATUS_FAILED {
-				msgs := make([]converged.PrismMessage, 0, len(task.ErrorMessages))
-				for _, msg := range task.ErrorMessages {
-					if msg.Message == nil {
+				msgs := prismMessagesFromAppMessages(task.ErrorMessages)
+				for _, pm := range msgs {
+					if pm.Message == "" {
 						continue
 					}
-					pm := converged.PrismMessage{
-						Code:       ptr.Deref(msg.Code, ""),
-						ErrorGroup: ptr.Deref(msg.ErrorGroup, ""),
-						Message:    *msg.Message,
-					}
-					msgs = append(msgs, pm)
 					o.appendTaskError(fmt.Errorf("task %s error: %s", o.taskUUID, pm.Message))
 				}
 				return nil, &converged.TaskFailedError{TaskUUID: o.taskUUID, Messages: msgs}
@@ -366,6 +360,23 @@ func (o *Operation[T]) appendTaskError(err error) {
 	defer o.lock.Unlock()
 
 	o.taskErrors = append(o.taskErrors, err)
+}
+
+// prismMessagesFromAppMessages copies every task AppMessage. Message may be
+// unset while Code and ErrorGroup are still populated, so those entries are kept.
+func prismMessagesFromAppMessages(msgs []prismErrors.AppMessage) []converged.PrismMessage {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]converged.PrismMessage, 0, len(msgs))
+	for _, msg := range msgs {
+		out = append(out, converged.PrismMessage{
+			Code:       ptr.Deref(msg.Code, ""),
+			ErrorGroup: ptr.Deref(msg.ErrorGroup, ""),
+			Message:    ptr.Deref(msg.Message, ""),
+		})
+	}
+	return out
 }
 
 func (o *Operation[T]) appendEntityUUID(uuid string) {
