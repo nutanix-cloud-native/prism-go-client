@@ -1419,22 +1419,92 @@ func TestNewClient_IsolatesTransport(t *testing.T) {
 		assert.Nil(t, proxyURL, "NewClient must not overwrite http.DefaultTransport.Proxy")
 	}
 
-	t.Run("custom bare http.Transport before WithCredentials", func(t *testing.T) {
-		customTransport := &http.Transport{}
+	t.Run("WithRoundTripper leaves caller transport unmutated regardless of option order", func(t *testing.T) {
+		creds := &prismgoclient.Credentials{
+			URL:      srvA.URL,
+			Username: "admin",
+			Password: "secret",
+			Insecure: true,
+			ProxyURL: "http://127.0.0.1:8080",
+		}
+
+		for _, tc := range []struct {
+			name string
+			opts func(rt http.RoundTripper) []ClientOption
+		}{
+			{
+				name: "WithRoundTripper before WithCredentials and WithCertificate",
+				opts: func(rt http.RoundTripper) []ClientOption {
+					return []ClientOption{
+						WithRoundTripper(rt),
+						WithCredentials(creds),
+						WithCertificate(srvA.Certificate()),
+						WithUserAgent(testUserAgent),
+						WithAbsolutePath(testAbsolutePath),
+					}
+				},
+			},
+			{
+				name: "WithRoundTripper after WithCredentials and WithCertificate",
+				opts: func(rt http.RoundTripper) []ClientOption {
+					return []ClientOption{
+						WithCredentials(creds),
+						WithCertificate(srvA.Certificate()),
+						WithRoundTripper(rt),
+						WithUserAgent(testUserAgent),
+						WithAbsolutePath(testAbsolutePath),
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				customTransport := &http.Transport{}
+				c, err := NewClient(tc.opts(customTransport)...)
+				require.NoError(t, err)
+				require.Same(t, customTransport, c.httpClient.Transport)
+				assert.Nil(t, customTransport.TLSClientConfig, "caller transport TLSClientConfig must not be mutated")
+				assert.Nil(t, customTransport.Proxy, "caller transport Proxy must not be mutated")
+
+				interceptor := khttpclient.NewInterceptor(customTransport)
+				cInterceptor, err := NewClient(tc.opts(interceptor)...)
+				require.NoError(t, err)
+				require.Same(t, interceptor, cInterceptor.httpClient.Transport)
+			})
+		}
+	})
+
+	t.Run("default transport configures ProxyURL and rejects invalid ProxyURL", func(t *testing.T) {
 		c, err := NewClient(
-			WithRoundTripper(customTransport),
 			WithCredentials(&prismgoclient.Credentials{
 				URL:      srvA.URL,
 				Username: "admin",
 				Password: "secret",
-				Insecure: true,
+				ProxyURL: "http://proxy.example.com:3128",
 			}),
 			WithUserAgent(testUserAgent),
 			WithAbsolutePath(testAbsolutePath),
 		)
 		require.NoError(t, err)
-		require.NotNil(t, c)
-		require.NotNil(t, customTransport.TLSClientConfig)
-		assert.True(t, customTransport.TLSClientConfig.InsecureSkipVerify)
+		transport, ok := c.httpClient.Transport.(*http.Transport)
+		require.True(t, ok)
+		require.NotNil(t, transport.Proxy)
+		probeReq, err := http.NewRequest(http.MethodGet, srvA.URL, nil)
+		require.NoError(t, err)
+		proxyURL, err := transport.Proxy(probeReq)
+		require.NoError(t, err)
+		require.NotNil(t, proxyURL)
+		assert.Equal(t, "http://proxy.example.com:3128", proxyURL.String())
+
+		_, err = NewClient(
+			WithCredentials(&prismgoclient.Credentials{
+				URL:      srvA.URL,
+				Username: "admin",
+				Password: "secret",
+				ProxyURL: "://invalid-proxy",
+			}),
+			WithUserAgent(testUserAgent),
+			WithAbsolutePath(testAbsolutePath),
+		)
+		require.ErrorContains(t, err, "error parsing proxy url")
 	})
 }

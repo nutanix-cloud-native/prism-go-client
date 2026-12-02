@@ -42,8 +42,13 @@ func TestMetaOperations_GetVersion(t *testing.T) {
 	// In the CI, we use the dummy credentials as it is always a replayed response.
 	creds := testhelpers.CredentialsFromEnvironment(t)
 
-	// create a keploy interceptor by wrapping a http RoundTripper
-	interceptor := khttpclient.NewInterceptor(http.DefaultTransport)
+	// create a keploy interceptor by wrapping an http RoundTripper
+	// Note: WithRoundTripper uses the supplied RoundTripper as-is (Credentials.Insecure,
+	// Credentials.ProxyURL, and certificate options are not applied to it), so configure
+	// TLS on a cloned *http.Transport when recording against a self-signed endpoint.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: creds.Insecure}
+	interceptor := khttpclient.NewInterceptor(transport)
 	
 	// Initialize the http client with the keploy interceptor as the round tripper
 	kc, err := NewKonnectorAPIClient(creds, WithRoundTripper(interceptor))
