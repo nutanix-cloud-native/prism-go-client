@@ -27,9 +27,12 @@ type Client struct {
 // ClientOption is a type alias for functional options for Client
 type ClientOption func(*Client) error
 
-// WithRoundTripper overrides the transport for the underlying http client
-// Overriding transport is useful for testing against API Mocks
-// This is not recommended for production use
+// WithRoundTripper overrides the transport for the underlying http client.
+// The provided RoundTripper is used as-is; transport-level settings from
+// Credentials (Insecure, ProxyURL) and WithCertificate / WithPEMEncodedCertBundle
+// are not applied to it.
+// Overriding transport is useful for testing against API Mocks.
+// This is not recommended for production use.
 func WithRoundTripper(transport http.RoundTripper) ClientOption {
 	return func(c *Client) error {
 		c.clientOpts = append(c.clientOpts, internal.WithRoundTripper(transport))

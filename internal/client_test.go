@@ -3,8 +3,15 @@ package internal
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,8 +19,10 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr/testr"
 	"github.com/keploy/go-sdk/integrations/khttpclient"
@@ -1223,5 +1232,279 @@ func TestDoWithFilters_ErrorCases(t *testing.T) {
 		err = client.DoWithFilters(context.Background(), req, &result, filters, []string{})
 		assert.NoError(t, err)
 		assert.NotNil(t, result)
+	})
+}
+
+func newTestTLSServer(t *testing.T, id string) *httptest.Server {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/nutanix/v3/users/me", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Set-Cookie", "session="+id+"; Path=/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, `{}`)
+	})
+	mux.HandleFunc("/api/nutanix/v3/ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"server":%q}`, id)
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{derBytes},
+			PrivateKey:  priv,
+		}},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestNewClient_IsolatesTransport(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("NO_PROXY", "")
+
+	srvA := newTestTLSServer(t, "A")
+	srvB := newTestTLSServer(t, "B")
+
+	type pingResp struct {
+		Server string `json:"server"`
+	}
+
+	const workers = 12
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+
+			switch idx % 4 {
+			case 0:
+				c, err := NewClient(
+					WithCredentials(&prismgoclient.Credentials{
+						URL:         srvA.URL,
+						Username:    "admin",
+						Password:    "secret",
+						SessionAuth: true,
+					}),
+					WithUserAgent(testUserAgent),
+					WithAbsolutePath(testAbsolutePath),
+					WithCertificate(srvA.Certificate()),
+				)
+				if !assert.NoError(t, err) {
+					return
+				}
+				req, err := c.NewRequest(http.MethodGet, "/ping", nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				var got pingResp
+				if assert.NoError(t, c.Do(context.Background(), req, &got)) {
+					assert.Equal(t, "A", got.Server)
+				}
+
+				crossReq, err := http.NewRequest(http.MethodGet, srvB.URL+"/api/nutanix/v3/ping", nil)
+				if assert.NoError(t, err) {
+					resp, doErr := c.httpClient.Do(crossReq)
+					if resp != nil {
+						_ = resp.Body.Close()
+					}
+					assert.Error(t, doErr, "client trusting srvA must reject srvB's certificate")
+				}
+
+			case 1:
+				c, err := NewClient(
+					WithCredentials(&prismgoclient.Credentials{
+						URL:         srvB.URL,
+						Username:    "admin",
+						Password:    "secret",
+						SessionAuth: true,
+					}),
+					WithUserAgent(testUserAgent),
+					WithAbsolutePath(testAbsolutePath),
+					WithCertificate(srvB.Certificate()),
+				)
+				if !assert.NoError(t, err) {
+					return
+				}
+				req, err := c.NewRequest(http.MethodGet, "/ping", nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				var got pingResp
+				if assert.NoError(t, c.Do(context.Background(), req, &got)) {
+					assert.Equal(t, "B", got.Server)
+				}
+
+			case 2:
+				c, err := NewClient(
+					WithCredentials(&prismgoclient.Credentials{
+						URL:      srvA.URL,
+						Username: "admin",
+						Password: "secret",
+						Insecure: true,
+					}),
+					WithUserAgent(testUserAgent),
+					WithAbsolutePath(testAbsolutePath),
+				)
+				if !assert.NoError(t, err) {
+					return
+				}
+				req, err := c.NewRequest(http.MethodGet, "/ping", nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				var got pingResp
+				if assert.NoError(t, c.Do(context.Background(), req, &got)) {
+					assert.Equal(t, "A", got.Server)
+				}
+
+			case 3:
+				c, err := NewClient(
+					WithCredentials(&prismgoclient.Credentials{
+						URL:      srvA.URL,
+						Username: "admin",
+						Password: "secret",
+						Insecure: true,
+						ProxyURL: "http://127.0.0.1:1",
+					}),
+					WithUserAgent(testUserAgent),
+					WithAbsolutePath(testAbsolutePath),
+					WithRoundTripper(srvA.Client().Transport),
+				)
+				if !assert.NoError(t, err) {
+					return
+				}
+				req, err := c.NewRequest(http.MethodGet, "/ping", nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				var got pingResp
+				if assert.NoError(t, c.Do(context.Background(), req, &got)) {
+					assert.Equal(t, "A", got.Server)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
+	require.True(t, ok)
+	if defaultTransport.TLSClientConfig != nil {
+		assert.False(t, defaultTransport.TLSClientConfig.InsecureSkipVerify,
+			"NewClient must not leave InsecureSkipVerify=true on http.DefaultTransport")
+	}
+	if defaultTransport.Proxy != nil {
+		probeReq, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+		require.NoError(t, err)
+		proxyURL, err := defaultTransport.Proxy(probeReq)
+		require.NoError(t, err)
+		assert.Nil(t, proxyURL, "NewClient must not overwrite http.DefaultTransport.Proxy")
+	}
+
+	t.Run("WithRoundTripper leaves caller transport unmutated regardless of option order", func(t *testing.T) {
+		creds := &prismgoclient.Credentials{
+			URL:      srvA.URL,
+			Username: "admin",
+			Password: "secret",
+			Insecure: true,
+			ProxyURL: "http://127.0.0.1:8080",
+		}
+
+		for _, tc := range []struct {
+			name string
+			opts func(rt http.RoundTripper) []ClientOption
+		}{
+			{
+				name: "WithRoundTripper before WithCredentials and WithCertificate",
+				opts: func(rt http.RoundTripper) []ClientOption {
+					return []ClientOption{
+						WithRoundTripper(rt),
+						WithCredentials(creds),
+						WithCertificate(srvA.Certificate()),
+						WithUserAgent(testUserAgent),
+						WithAbsolutePath(testAbsolutePath),
+					}
+				},
+			},
+			{
+				name: "WithRoundTripper after WithCredentials and WithCertificate",
+				opts: func(rt http.RoundTripper) []ClientOption {
+					return []ClientOption{
+						WithCredentials(creds),
+						WithCertificate(srvA.Certificate()),
+						WithRoundTripper(rt),
+						WithUserAgent(testUserAgent),
+						WithAbsolutePath(testAbsolutePath),
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				customTransport := &http.Transport{}
+				c, err := NewClient(tc.opts(customTransport)...)
+				require.NoError(t, err)
+				require.Same(t, customTransport, c.httpClient.Transport)
+				assert.Nil(t, customTransport.TLSClientConfig, "caller transport TLSClientConfig must not be mutated")
+				assert.Nil(t, customTransport.Proxy, "caller transport Proxy must not be mutated")
+
+				interceptor := khttpclient.NewInterceptor(customTransport)
+				cInterceptor, err := NewClient(tc.opts(interceptor)...)
+				require.NoError(t, err)
+				require.Same(t, interceptor, cInterceptor.httpClient.Transport)
+			})
+		}
+	})
+
+	t.Run("default transport configures ProxyURL and rejects invalid ProxyURL", func(t *testing.T) {
+		c, err := NewClient(
+			WithCredentials(&prismgoclient.Credentials{
+				URL:      srvA.URL,
+				Username: "admin",
+				Password: "secret",
+				ProxyURL: "http://proxy.example.com:3128",
+			}),
+			WithUserAgent(testUserAgent),
+			WithAbsolutePath(testAbsolutePath),
+		)
+		require.NoError(t, err)
+		transport, ok := c.httpClient.Transport.(*http.Transport)
+		require.True(t, ok)
+		require.NotNil(t, transport.Proxy)
+		probeReq, err := http.NewRequest(http.MethodGet, srvA.URL, nil)
+		require.NoError(t, err)
+		proxyURL, err := transport.Proxy(probeReq)
+		require.NoError(t, err)
+		require.NotNil(t, proxyURL)
+		assert.Equal(t, "http://proxy.example.com:3128", proxyURL.String())
+
+		_, err = NewClient(
+			WithCredentials(&prismgoclient.Credentials{
+				URL:      srvA.URL,
+				Username: "admin",
+				Password: "secret",
+				ProxyURL: "://invalid-proxy",
+			}),
+			WithUserAgent(testUserAgent),
+			WithAbsolutePath(testAbsolutePath),
+		)
+		require.ErrorContains(t, err, "error parsing proxy url")
 	})
 }

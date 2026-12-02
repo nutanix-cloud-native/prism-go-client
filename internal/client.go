@@ -82,25 +82,6 @@ func WithLogger(logger *logr.Logger) ClientOption {
 func WithCredentials(credentials *prismgoclient.Credentials) ClientOption {
 	return func(c *Client) error {
 		c.credentials = credentials
-		if c.credentials.Insecure {
-			transport, ok := c.httpClient.Transport.(*http.Transport)
-			if !ok {
-				return fmt.Errorf("transport is not of type http.Transport: %T", c.httpClient.Transport)
-			}
-			transport.TLSClientConfig.InsecureSkipVerify = true
-		}
-		if c.credentials.ProxyURL != "" {
-			c.logger.V(1).Info("Using proxy:", "proxy", c.credentials.ProxyURL)
-			proxy, err := url.Parse(c.credentials.ProxyURL)
-			if err != nil {
-				return fmt.Errorf("error parsing proxy url: %s", err)
-			}
-			transport, ok := c.httpClient.Transport.(*http.Transport)
-			if !ok {
-				return fmt.Errorf("transport is not of type http.Transport: %T", c.httpClient.Transport)
-			}
-			transport.Proxy = http.ProxyURL(proxy)
-		}
 		return nil
 	}
 }
@@ -162,9 +143,11 @@ func WithCertificate(cert *x509.Certificate) ClientOption {
 	}
 }
 
-// WithRoundTripper overrides the transport for the httpClient
-// Overriding transport is useful for testing against API Mocks
-// This is not recommended for production use
+// WithRoundTripper overrides the transport for the httpClient.
+// The provided RoundTripper is used as-is; transport-level settings from
+// Credentials (Insecure, ProxyURL) and WithCertificate are not applied to it.
+// Overriding transport is useful for testing against API Mocks.
+// This is not recommended for production use.
 func WithRoundTripper(transport http.RoundTripper) ClientOption {
 	return func(c *Client) error {
 		c.httpClient.Transport = transport
@@ -175,7 +158,7 @@ func WithRoundTripper(transport http.RoundTripper) ClientOption {
 // NewClient returns a wrapper around http/https (as per isHTTP flag) httpClient with additions of proxy & session_auth if given
 func NewClient(opts ...ClientOption) (*Client, error) {
 	c := &Client{
-		httpClient: cleanhttp.DefaultClient(),
+		httpClient: &http.Client{},
 	}
 
 	certPool, err := x509.SystemCertPool()
@@ -183,10 +166,6 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 		return nil, fmt.Errorf("failed to get system cert pool: %s", err)
 	}
 	c.certpool = certPool
-
-	c.httpClient.Transport = http.DefaultTransport
-	c.httpClient.Transport.(*http.Transport).TLSClientConfig = &tls.Config{}
-	c.httpClient.Transport.(*http.Transport).TLSClientConfig.RootCAs = c.certpool
 
 	// If the user does not specify a logger, then we'll use zap for a default one
 	// If the user specified a logger, then we'll use that logger
@@ -218,6 +197,24 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 		if err := WithBaseURL(c.credentials.URL)(c); err != nil {
 			return nil, err
 		}
+	}
+
+	if c.httpClient.Transport == nil {
+		transport := cleanhttp.DefaultPooledTransport()
+		transport.TLSClientConfig = &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			RootCAs:            c.certpool,
+			InsecureSkipVerify: c.credentials.Insecure,
+		}
+		if c.credentials.ProxyURL != "" {
+			c.logger.V(1).Info("Using proxy:", "proxy", c.credentials.ProxyURL)
+			proxy, err := url.Parse(c.credentials.ProxyURL)
+			if err != nil {
+				return nil, fmt.Errorf("error parsing proxy url: %s", err)
+			}
+			transport.Proxy = http.ProxyURL(proxy)
+		}
+		c.httpClient.Transport = transport
 	}
 
 	if c.credentials.SessionAuth {
