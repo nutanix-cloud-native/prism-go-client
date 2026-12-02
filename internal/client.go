@@ -87,6 +87,12 @@ func WithCredentials(credentials *prismgoclient.Credentials) ClientOption {
 			if !ok {
 				return fmt.Errorf("transport is not of type http.Transport: %T", c.httpClient.Transport)
 			}
+			if transport.TLSClientConfig == nil {
+				transport.TLSClientConfig = &tls.Config{
+					MinVersion: tls.VersionTLS12,
+					RootCAs:    c.certpool,
+				}
+			}
 			transport.TLSClientConfig.InsecureSkipVerify = true
 		}
 		if c.credentials.ProxyURL != "" {
@@ -175,7 +181,7 @@ func WithRoundTripper(transport http.RoundTripper) ClientOption {
 // NewClient returns a wrapper around http/https (as per isHTTP flag) httpClient with additions of proxy & session_auth if given
 func NewClient(opts ...ClientOption) (*Client, error) {
 	c := &Client{
-		httpClient: cleanhttp.DefaultClient(),
+		httpClient: cleanhttp.DefaultPooledClient(),
 	}
 
 	certPool, err := x509.SystemCertPool()
@@ -184,9 +190,10 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 	}
 	c.certpool = certPool
 
-	c.httpClient.Transport = http.DefaultTransport
-	c.httpClient.Transport.(*http.Transport).TLSClientConfig = &tls.Config{}
-	c.httpClient.Transport.(*http.Transport).TLSClientConfig.RootCAs = c.certpool
+	c.httpClient.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    c.certpool,
+	}
 
 	// If the user does not specify a logger, then we'll use zap for a default one
 	// If the user specified a logger, then we'll use that logger
