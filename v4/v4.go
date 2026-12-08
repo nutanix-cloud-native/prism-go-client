@@ -458,6 +458,11 @@ func initFilesAPIClient(v4Client *Client, credentials prismgoclient.Credentials)
 	apiClientInstance.Port = ep.port
 	apiClientInstance.SetUserName(credentials.Username)
 	apiClientInstance.SetPassword(credentials.Password)
+	// Set authentication headers for API key modes only. For basic auth,
+	// SetUserName/SetPassword above configures the basicAuth scheme which the
+	// Files SDK's prepareRequest applies via SetBasicAuth. Adding an
+	// Authorization default header on top would produce a duplicate header
+	// that some Nutanix services (notably Files) reject with 408/503/504.
 	setFilesAuthHeader(apiClientInstance, credentials)
 	v4Client.filesAPIClient = apiClientInstance
 	v4Client.filesNameServicesAPI = filesApi.NewNameServicesApi(apiClientInstance)
@@ -466,6 +471,12 @@ func initFilesAPIClient(v4Client *Client, credentials prismgoclient.Credentials)
 	return nil
 }
 
+// setFilesAuthHeader sets authentication headers on the Files API client for
+// API key auth modes. For basic auth (username + password), no default header
+// is added because the Files SDK already applies basic auth via its internal
+// basicAuth scheme in prepareRequest. Adding an Authorization default header
+// would result in duplicate Authorization headers on the wire, which Nutanix
+// Files servers reject with retriable HTTP error codes (408/503/504).
 func setFilesAuthHeader(apiClient *filesClient.ApiClient, credentials prismgoclient.Credentials) {
 	if credentials.APIKey != "" {
 		apiClient.AddDefaultHeader(ntnxAPIKeyHeaderKey, credentials.APIKey)
@@ -475,9 +486,8 @@ func setFilesAuthHeader(apiClient *filesClient.ApiClient, credentials prismgocli
 		apiClient.AddDefaultHeader(ntnxAPIKeyHeaderKey, credentials.Password)
 		return
 	}
-	apiClient.AddDefaultHeader(
-		authorizationHeader,
-		fmt.Sprintf("Basic %s", base64.StdEncoding.EncodeToString([]byte(credentials.Username+":"+credentials.Password))))
+	// Basic auth: do not add an Authorization default header. The Files SDK's
+	// basicAuth scheme (configured by SetUserName/SetPassword) handles this.
 }
 
 func getEndpointInfo(credentials prismgoclient.Credentials) (*endpointInfo, error) {

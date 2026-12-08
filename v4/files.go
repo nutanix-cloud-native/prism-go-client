@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -64,11 +65,11 @@ type filesPCFileServersResponse struct {
 
 // FilesNFSVersion reads NFS version directly from the file server configured in Credentials.
 func (c *Client) FilesNFSVersion(ctx context.Context) (FilesNFSVersion, error) {
-	if c == nil || c.filesNameServicesAPI == nil {
-		return FilesNFSVersionUnknown, fmt.Errorf("files client is not initialized")
-	}
 	if err := ctx.Err(); err != nil {
 		return FilesNFSVersionUnknown, err
+	}
+	if c == nil || c.filesNameServicesAPI == nil {
+		return FilesNFSVersionUnknown, fmt.Errorf("files client is not initialized")
 	}
 	// Files SDK v4.0.1-alpha.2 does not accept a context. This check handles an already-cancelled
 	// context; an in-flight call uses the SDK client's 30-second default timeout.
@@ -225,6 +226,9 @@ func normalizeFilesIdentifier(identifier string) string {
 	identifier = strings.TrimSpace(strings.ToLower(identifier))
 	if identifier == "" {
 		return ""
+	}
+	if net.ParseIP(identifier) != nil {
+		return strings.TrimSuffix(identifier, ".")
 	}
 	parsed, err := url.Parse("https://" + identifier)
 	if err == nil && parsed.Hostname() != "" {
