@@ -126,7 +126,7 @@ func (s *ProtectionPoliciesService) CreateAsync(ctx context.Context, policy *dpM
 	}
 	resp, err := s.client.ProtectionPoliciesApiInstance.ServiceClient.CreateProtectionPolicy(ctx, &ppRequest.CreateProtectionPolicyRequest{
 		Body: policy,
-	})
+	}, headerArgs(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create %s: %w", s.entitiesName, err)
 	}
